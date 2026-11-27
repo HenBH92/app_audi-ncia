@@ -1,0 +1,13 @@
+# Credenciais e configurações locais
+/.env
+/.env.*
+/config.json
+/.streamlit/secrets.toml
+/calendario-automatico-*.json
+/google-service-account.json
+
+# Ambiente e artefatos Python
+/.venv/
+__pycache__/
+/build/
+/dist/

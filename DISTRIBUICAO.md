@@ -4,10 +4,13 @@ O Setup instala por usuário no Windows x64. Quem usava o executável avulso ins
 
 ## Configurar o Google Calendar
 
+O envio é feito no computador do responsável, com uma conta de serviço para todas as agendas compartilhadas pela equipe.
+
 1. No projeto do **Google Cloud**, ative a **Google Calendar API**. Em **IAM e administrador → Contas de serviço**, crie uma conta de serviço e copie o e-mail dela. [Ativar a API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) · [Criar a conta de serviço](https://docs.cloud.google.com/iam/docs/service-accounts-create)
 2. Abra a conta de serviço e acesse **Chaves → Adicionar chave → Criar nova chave → JSON**. Guarde o arquivo em uma pasta privada do computador. Mantenha a chave fora do repositório, do instalador e de pastas compartilhadas. Se você já tem uma conta de serviço, use uma chave válida mantida em local privado. [Gerenciar chaves](https://docs.cloud.google.com/iam/docs/keys-create-delete)
-3. No **Google Agenda** pelo computador, abra **Configurações e compartilhamento** na agenda de destino. Em **Compartilhado com**, adicione o e-mail da conta de serviço (campo `client_email` do JSON) e conceda **Fazer alterações e ver detalhes do evento**. Se a opção estiver indisponível na conta corporativa, confirme com o administrador do Google Workspace se o compartilhamento externo permite edição. [Compartilhar a agenda](https://support.google.com/calendar/answer/37082?hl=pt-BR)
-4. Na mesma página, abra **Integrar agenda** e copie o **ID da agenda**. Cole no campo **ID da agenda** do aplicativo e clique em **Selecionar chave JSON** para indicar o arquivo. O guia **Como configurar** também fica disponível no aplicativo.
+3. No computador que fará os envios, clique uma vez em **Configurar chave JSON** e selecione o arquivo. O aplicativo também reconhece automaticamente o arquivo `google-service-account.json` na pasta local `%LOCALAPPDATA%\VLF\AgendaAudiencias`. Compartilhe com a equipe somente o e-mail da conta de serviço (campo `client_email` do JSON).
+4. Cada colega abre **Configurações e compartilhamento** da sua agenda no Google Agenda, adiciona o e-mail da conta de serviço em **Compartilhado com** e concede **Fazer alterações e ver detalhes do evento**. Se a opção estiver indisponível na conta corporativa, confirme com o administrador do Google Workspace se o compartilhamento externo permite edição. [Compartilhar a agenda](https://support.google.com/calendar/answer/37082?hl=pt-BR)
+5. O colega copia o **ID da agenda** em **Integrar agenda**. No aplicativo, selecione o advogado e cole o ID. Após o primeiro envio confirmado, o aplicativo guarda esse ID para o advogado e o recupera ao selecioná-lo novamente. Se você usava uma versão com um único ID salvo, informe o ID uma vez para cada advogado.
 
 Para chaves identificadas na auditoria anterior, substitua as credenciais em uso, desative as chaves antigas e retire as cópias de locais compartilhados.
 

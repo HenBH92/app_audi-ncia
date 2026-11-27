@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 APP_NOME = "Agenda de Audiências VLF"
-APP_VERSAO = "1.0.2"
+APP_VERSAO = "1.0.3"
 APP_ID = "VLFAdvogados.AgendaAudiencias"
 REPO_URL = "https://github.com/HenBH92/agenda-audiencias-releases"
 

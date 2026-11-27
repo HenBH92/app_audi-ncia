@@ -15,7 +15,7 @@ from cores import (
     COR_HOVER_NEUTRO, COR_PERIGO, COR_PRIMARIA, COR_PRIMARIA_CLARA,
     COR_PRIMARIA_HOVER, COR_TEXTO_SUAVE,
 )
-from google_calendar import ErroCredencial, criar_servico
+from google_calendar import ErroCredencial, caminho_chave, criar_servico
 from persistencia import gravar_json_atomico, ler_preferencias
 from trabalho_ui import executar_em_segundo_plano
 
@@ -39,14 +39,14 @@ class Janela(ctk.CTk):
         self.bloqueado = False
         self.configuracao = configuracao if configuracao is not None else pasta_dados() / "preferencias.json"
         self.prefs = ler_preferencias(self.configuracao)
-        credencial = self.prefs.get("credencial_google")
-        self.credencial = credencial if isinstance(credencial, str) else ""
+        self.credencial = caminho_chave(self.prefs.get("credencial_google"))
+        agendas = self.prefs.get("calendarios_por_advogado")
+        self.agendas = agendas if isinstance(agendas, dict) else {}
         self.audiencias, self.problemas = (), ()
         self.registros = {}
         self.planilha = StringVar(self)
         self.advogado = StringVar(self, value=SEM_ADVOGADO)
-        agenda = self.prefs.get("calendario_id")
-        self.agenda = StringVar(self, value=agenda if isinstance(agenda, str) else "")
+        self.agenda = StringVar(self)
         self.status = StringVar(self, value="Selecione uma planilha para começar.")
         self.nome_credencial = StringVar(self, value=Path(self.credencial).name or "Selecione a chave JSON")
         self._construir()
@@ -141,7 +141,7 @@ class Janela(ctk.CTk):
         ctk.CTkLabel(
             quadro, textvariable=self.nome_credencial, text_color=COR_TEXTO_SUAVE, anchor="w", wraplength=540,
         ).grid(row=3, column=1, sticky="ew", padx=(0, 8), pady=(0, 8))
-        self.btn_credencial = self._botao(quadro, "Selecionar chave JSON", self._selecionar_credencial)
+        self.btn_credencial = self._botao(quadro, "Configurar chave JSON", self._selecionar_credencial)
         self.btn_credencial.grid(row=3, column=2, sticky="ew", padx=(0, 12), pady=(0, 8))
 
     def _construir_tabela(self, pai):
@@ -213,7 +213,7 @@ class Janela(ctk.CTk):
         for botao in (self.btn_planilha, self.btn_ajuda, self.btn_credencial, self.btn_atualizar):
             botao.configure(state="normal" if livre else "disabled")
         self.combo_advogado.configure(state="readonly" if livre and self.combo_advogado.cget("values") else "disabled")
-        self.campo_agenda.configure(state="normal" if livre else "disabled")
+        self.campo_agenda.configure(state="normal" if livre and self.advogado.get() != SEM_ADVOGADO else "disabled")
         for botao in (self.btn_marcar, self.btn_desmarcar):
             botao.configure(state="normal" if livre and self.registros else "disabled")
         pode_exportar = livre and self.credencial and self.agenda.get().strip() and self._lote()
@@ -257,8 +257,7 @@ class Janela(ctk.CTk):
         self.planilha.set(caminho)
         self.audiencias, self.problemas = (), ()
         self.combo_advogado.configure(values=[])
-        self.advogado.set(SEM_ADVOGADO)
-        self._preencher_tabela()
+        self._mostrar_advogado(SEM_ADVOGADO)
         self._trabalho(lambda _: ler_planilha(caminho), self._planilha_pronta, "Lendo planilha…")
 
     def _planilha_pronta(self, resultado, erro):
@@ -273,17 +272,22 @@ class Janela(ctk.CTk):
         opcoes = sorted(nomes.values(), key=normalizar)
         self.combo_advogado.configure(values=opcoes)
         salvo = nomes.get(normalizar(self.prefs.get("advogado")))
-        self.advogado.set(salvo or (opcoes[0] if len(opcoes) == 1 else SEM_ADVOGADO))
-        self._preencher_tabela()
+        self._mostrar_advogado(salvo or (opcoes[0] if len(opcoes) == 1 else SEM_ADVOGADO))
         self._status("Confira as audiências antes de exportar." if self.registros else
                      "Selecione o advogado." if opcoes else "Nenhuma audiência encontrada na primeira aba.")
 
     def _escolher_advogado(self, nome):
         self.prefs["advogado"] = nome
-        self._preencher_tabela()
+        self._mostrar_advogado(nome)
         self._status("Confira as audiências antes de exportar.")
         self._salvar_preferencias()
         self._sincronizar_controles()
+
+    def _mostrar_advogado(self, nome):
+        self.advogado.set(nome)
+        self._preencher_tabela()
+        destino = self.agendas.get(normalizar(nome))
+        self.agenda.set(destino if isinstance(destino, str) else "")
 
     def _preencher_tabela(self):
         self.tabela.delete(*self.tabela.get_children())
@@ -361,13 +365,12 @@ class Janela(ctk.CTk):
     def _ajuda_calendario(self):
         messagebox.showinfo(
             "Configurar o Google Calendar",
-            "1. No Google Cloud, ative a Google Calendar API. Em IAM e administrador → Contas de serviço, "
-            "abra ou crie a conta. Em Chaves, gere uma chave JSON e guarde o arquivo em local privado.\n\n"
-            "2. No Google Agenda, abra Configurações e compartilhamento na agenda de destino. Em Compartilhado com, "
-            "adicione o e-mail da conta de serviço (client_email no JSON) com a permissão "
+            "1. No computador que faz os envios, configure uma vez a chave JSON da conta de serviço. "
+            "A mesma conta será usada para a equipe.\n\n"
+            "2. Cada colega deve compartilhar a agenda com o e-mail da conta de serviço e conceder a permissão "
             "Fazer alterações e ver detalhes do evento.\n\n"
-            "3. Em Integrar agenda, copie o ID da agenda. Cole no aplicativo e clique em Selecionar chave JSON "
-            "para indicar o arquivo baixado.",
+            "3. Selecione o advogado e informe o ID exibido em Integrar agenda no Google Agenda. "
+            "O aplicativo guarda o ID para esse advogado após o primeiro envio confirmado.",
             parent=self,
         )
 
@@ -382,13 +385,17 @@ class Janela(ctk.CTk):
 
     def _exportar(self):
         lote = self._lote()
+        advogado = self.advogado.get()
         destino = self.agenda.get().strip()
         arquivo = self.credencial
         if not lote or not destino or not arquivo:
             return
+        if destino.casefold() == "primary":
+            self._status("Informe o ID da agenda compartilhada pelo advogado.", erro=True)
+            return
         if not messagebox.askyesno(
             "Confirmar exportação",
-            f"Enviar {len(lote)} audiência(s) de {self.advogado.get()} para a agenda “{destino}”?\n\n"
+            f"Enviar {len(lote)} audiência(s) de {advogado} para a agenda “{destino}”?\n\n"
             "Os eventos incluem o número do processo e os nomes das partes.",
             parent=self,
         ):
@@ -398,17 +405,18 @@ class Janela(ctk.CTk):
                 return exportar(servico, destino, lote, progresso)
 
         self._trabalho(
-            enviar, lambda resultado, erro: self._exportacao_pronta(destino, resultado, erro),
+            enviar, lambda resultado, erro: self._exportacao_pronta(advogado, destino, resultado, erro),
             "Exportando audiências…", progresso=True,
         )
 
-    def _exportacao_pronta(self, destino, resultado, erro):
+    def _exportacao_pronta(self, advogado, destino, resultado, erro):
         if erro:
             mensagem = str(erro) if isinstance(erro, ErroCredencial) else "Não foi possível iniciar a exportação."
             self._status(mensagem, erro=True)
             return
         if resultado.criados or resultado.existentes:
-            self.prefs["calendario_id"] = destino
+            self.agendas[normalizar(advogado)] = destino
+            self.prefs["calendarios_por_advogado"] = self.agendas
             self._salvar_preferencias()
         total_falhas = len(resultado.falhas)
         resumo = f"{resultado.criados} criadas · {resultado.existentes} já existiam · {total_falhas} falharam"

@@ -3,8 +3,9 @@ import shutil
 import unittest
 from datetime import date, datetime, time
 from pathlib import Path
+from tkinter import StringVar, Tcl
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
 from google.auth.exceptions import RefreshError
@@ -12,7 +13,8 @@ from googleapiclient.errors import HttpError
 from openpyxl import Workbook
 
 from app_scheduler import COLUNAS, ErroPlanilha, exportar, ler_planilha
-from google_calendar import ErroCredencial, criar_servico
+from google_calendar import ErroCredencial, caminho_chave, criar_servico
+from gui import Janela
 
 
 def erro_calendar(codigo, reason):
@@ -106,6 +108,46 @@ class AgendaTest(unittest.TestCase):
                 self.assertIsNotNone(servico.events())
         self.assertEqual(credenciais.call_args.args[0]["token_uri"], "https://oauth2.googleapis.com/token")
         self.assertEqual(credenciais.call_args.kwargs["scopes"], ["https://www.googleapis.com/auth/calendar.events"])
+
+    def test_versao_instalada_reconhece_chave_local_da_conta(self):
+        chave = self.pasta / "google-service-account.json"
+        with patch("google_calendar.pasta_dados", return_value=self.pasta), patch(
+            "google_calendar.sys.frozen", True, create=True
+        ):
+            self.assertEqual(caminho_chave(None), "")
+            chave.touch()
+            self.assertEqual(caminho_chave(None), str(chave))
+            self.assertEqual(caminho_chave("chave-configurada.json"), "chave-configurada.json")
+
+    def test_mesma_conta_envia_para_agenda_de_cada_advogado(self):
+        tcl = Tcl()
+        item = SimpleNamespace(linha=2, evento=Mock(return_value={}))
+        janela = SimpleNamespace(
+            advogado=StringVar(tcl), agenda=StringVar(tcl), agendas={},
+            prefs={"calendario_id": "agenda-antiga@example.test"},
+            credencial="chave-configurada.json", _lote=lambda: ((item, False),),
+            _preencher_tabela=Mock(), _salvar_preferencias=Mock(), _status=Mock(),
+            _trabalho=lambda tarefa, fim, *_args, **_kwargs: fim(tarefa(Mock()), None),
+        )
+        janela._exportacao_pronta = lambda *args: Janela._exportacao_pronta(janela, *args)
+        with patch("gui.criar_servico") as criar, patch("gui.messagebox.askyesno", return_value=True):
+            for advogado, destino in (("Ana", "ana@example.test"), ("Bia", "bia@example.test")):
+                Janela._mostrar_advogado(janela, advogado)
+                self.assertEqual(janela.agenda.get(), "")
+                janela.agenda.set(destino)
+                Janela._exportar(janela)
+            Janela._mostrar_advogado(janela, "ANA")
+            self.assertEqual(janela.agenda.get(), "ana@example.test")
+            janela.agenda.set("primary")
+            Janela._exportar(janela)
+        self.assertEqual(criar.call_args_list, [call("chave-configurada.json")] * 2)
+        inserir = criar.return_value.__enter__.return_value.events.return_value.insert
+        self.assertEqual(inserir.call_args_list, [
+            call(calendarId="ana@example.test", body={}),
+            call(calendarId="bia@example.test", body={}),
+        ])
+        self.assertEqual(janela.prefs["calendarios_por_advogado"],
+                         {"ana": "ana@example.test", "bia": "bia@example.test"})
 
     def test_falha_de_credencial_interrompe_lote(self):
         arquivo = self.planilha([

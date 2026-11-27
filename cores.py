@@ -1,0 +1,12 @@
+"""Cores usadas pela Ficha Tempo VLF."""
+
+COR_PRIMARIA = "#201747"
+COR_PRIMARIA_HOVER = "#342a63"
+COR_PRIMARIA_CLARA = "#efedf7"
+COR_TEXTO_SUAVE = "#6c6c78"
+COR_FUNDO_CARD = "#f7f7fb"
+COR_BORDA_CARD = "#e1e1ea"
+COR_HOVER_NEUTRO = "#e1e1ea"
+COR_HEADER_FUNDO = "#f6f5fb"
+COR_HEADER_BORDA = "#e4e2ef"
+COR_PERIGO = "#b3261e"

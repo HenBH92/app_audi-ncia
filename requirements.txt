@@ -1,7 +1,12 @@
-pandas
-google-api-python-client
-google-auth
-google-auth-httplib2
-google-auth-oauthlib
-tk
-openpyxl
+-c constraints.txt
+customtkinter==6.0.0
+defusedxml==0.7.1
+google-api-python-client==2.188.0
+google-auth==2.47.0
+google-auth-httplib2==0.3.0
+httplib2==0.32.0
+openpyxl==3.1.5
+Pillow==13.0.0
+requests==2.34.2
+urllib3==2.8.0
+velopack==1.2.0

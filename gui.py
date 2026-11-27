@@ -1,385 +1,435 @@
-import os
-import sys
-import json
-import tkinter as tk
-import tkinter.font as tkfont
-from tkinter import filedialog, messagebox, StringVar, Scrollbar, VERTICAL, END
-from tkinter.ttk import Combobox, Treeview, Style
-from PIL import Image, ImageTk
-import pandas as pd
-from datetime import datetime
-import re
-from app_scheduler import processar_planilha
+"""Interface Windows da Agenda de Audiências VLF."""
 
-# Cores e fontes padrão
-COR_PRINCIPAL = "#1c1448"
-COR_HOVER = "#2e2070"
-COR_FUNDO = "white"
-FONTE_PADRAO = ("Arial Nova", 11)
+from pathlib import Path
+from tkinter import StringVar, filedialog, messagebox, ttk
+from tkinter.font import Font
 
-def _get_config_path():
-    if getattr(sys, 'frozen', False):
-        base_dir = os.path.dirname(sys.executable)
-    else:
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(base_dir, 'config.json')
+import customtkinter as ctk
+from PIL import Image
+
+from app_info import APP_NOME, APP_VERSAO, pasta_dados, recurso
+from app_scheduler import ErroPlanilha, exportar, ler_planilha, normalizar
+from atualizacao_ui import ControladorAtualizacao
+from cores import (
+    COR_BORDA_CARD, COR_FUNDO_CARD, COR_HEADER_BORDA, COR_HEADER_FUNDO,
+    COR_HOVER_NEUTRO, COR_PERIGO, COR_PRIMARIA, COR_PRIMARIA_CLARA,
+    COR_PRIMARIA_HOVER, COR_TEXTO_SUAVE,
+)
+from google_calendar import ErroCredencial, criar_servico
+from persistencia import gravar_json_atomico, ler_preferencias
+from trabalho_ui import executar_em_segundo_plano
 
 
-def _load_config():
-    try:
-        with open(_get_config_path(), 'r', encoding='utf-8') as arquivo:
-            data = json.load(arquivo)
-            return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except Exception:
-        return {}
+MARCADO, VAZIO = "☑", "☐"
+SEM_ADVOGADO = "Selecione o advogado"
 
 
-def _save_config(data):
-    try:
-        with open(_get_config_path(), 'w', encoding='utf-8') as arquivo:
-            json.dump(data, arquivo, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+class Janela(ctk.CTk):
+    def __init__(self, *, atualizacoes=True, configuracao=None):
+        ctk.set_appearance_mode("light")
+        super().__init__(fg_color="white")
+        self.title(f"{APP_NOME} v{APP_VERSAO}")
+        self.iconbitmap(str(recurso("vlf_icon.ico")))
+        self.geometry("1160x720")
+        self.minsize(940, 620)
+        self.protocol("WM_DELETE_WINDOW", self._pedir_fechamento)
+        self.estilo = ttk.Style(self)
+        self.ocupado = False
+        self.exportando = False
+        self.bloqueado = False
+        self.configuracao = configuracao if configuracao is not None else pasta_dados() / "preferencias.json"
+        self.prefs = ler_preferencias(self.configuracao)
+        credencial = self.prefs.get("credencial_google")
+        self.credencial = credencial if isinstance(credencial, str) else ""
+        self.audiencias, self.problemas = (), ()
+        self.registros = {}
+        self.planilha = StringVar(self)
+        self.advogado = StringVar(self, value=SEM_ADVOGADO)
+        agenda = self.prefs.get("calendario_id")
+        self.agenda = StringVar(self, value=agenda if isinstance(agenda, str) else "")
+        self.status = StringVar(self, value="Selecione uma planilha para começar.")
+        self.nome_credencial = StringVar(self, value=Path(self.credencial).name or "Selecione a chave JSON")
+        self._construir()
+        self.atualizador = ControladorAtualizacao(self, APP_VERSAO) if atualizacoes else None
+        self.agenda.trace_add("write", lambda *_: self._sincronizar_controles())
+        self._sincronizar_controles()
+
+    def _botao(self, pai, texto, acao, *, principal=False, largura=0):
+        return ctk.CTkButton(
+            pai, text=texto, command=acao, width=largura, height=34,
+            fg_color=COR_PRIMARIA if principal else "transparent",
+            hover_color=COR_PRIMARIA_HOVER if principal else COR_HOVER_NEUTRO,
+            text_color="white" if principal else COR_PRIMARIA,
+            border_width=0 if principal else 1, border_color=COR_BORDA_CARD,
+        )
+
+    def _rotulo(self, pai, texto, *, titulo=False):
+        return ctk.CTkLabel(
+            pai, text=texto, text_color=COR_PRIMARIA,
+            font=ctk.CTkFont(size=15 if titulo else 13, weight="bold" if titulo else "normal"),
+        )
+
+    def _quadro(self, pai):
+        return ctk.CTkFrame(pai, fg_color=COR_FUNDO_CARD, border_width=1, border_color=COR_BORDA_CARD)
+
+    def _construir(self):
+        topo = ctk.CTkFrame(self, fg_color=COR_HEADER_FUNDO, corner_radius=0)
+        topo.pack(fill="x")
+        linha = ctk.CTkFrame(topo, fg_color="transparent")
+        linha.pack(fill="x", padx=24, pady=10)
+        with Image.open(recurso("logo_VLF.png"), formats=("PNG",)) as imagem:
+            logo = ctk.CTkImage(imagem.copy(), size=(145, round(145 * imagem.height / imagem.width)))
+        placa = ctk.CTkFrame(linha, fg_color="white", corner_radius=8)
+        placa.pack(side="left")
+        ctk.CTkLabel(placa, text="", image=logo).pack(padx=10, pady=5)
+        ctk.CTkLabel(
+            linha, text=APP_NOME, text_color=COR_PRIMARIA, font=ctk.CTkFont(size=22, weight="bold"),
+        ).pack(side="left", padx=24)
+        ctk.CTkFrame(topo, fg_color=COR_HEADER_BORDA, height=1).pack(fill="x")
+
+        rodape = ctk.CTkFrame(self, fg_color=COR_HEADER_FUNDO, corner_radius=0)
+        rodape.pack(fill="x", side="bottom")
+        self.btn_atualizar = ctk.CTkButton(
+            rodape, text=f"v{APP_VERSAO} · Verificar atualizações", width=0, height=24,
+            fg_color="transparent", text_color=COR_TEXTO_SUAVE, hover_color=COR_HOVER_NEUTRO,
+            command=lambda: self.atualizador and self.atualizador.verificar(manual=True),
+        )
+        self.btn_atualizar.pack(side="left", padx=16, pady=3)
+        ctk.CTkLabel(rodape, text="VLF Advogados", text_color=COR_TEXTO_SUAVE).pack(side="right", padx=16)
+
+        corpo = ctk.CTkFrame(self, fg_color="transparent")
+        corpo.pack(fill="both", expand=True, padx=16, pady=12)
+        self._construir_campos(corpo)
+
+        acoes = ctk.CTkFrame(corpo, fg_color="transparent")
+        acoes.pack(fill="x", side="bottom", pady=(10, 0))
+        self.btn_exportar = self._botao(acoes, "Exportar para o Google Calendar", self._exportar, principal=True)
+        self.btn_exportar.pack(side="right")
+        self.progresso = ctk.CTkProgressBar(acoes, width=116, progress_color=COR_PRIMARIA)
+        self.progresso.pack(side="right", padx=12)
+        self.progresso.set(0)
+        self.indicador = ctk.CTkLabel(
+            acoes, textvariable=self.status, text_color=COR_TEXTO_SUAVE, anchor="w", justify="left", wraplength=550,
+        )
+        self.indicador.pack(side="left", fill="x", expand=True)
+        self._construir_tabela(corpo)
+
+    def _construir_campos(self, pai):
+        quadro = self._quadro(pai)
+        quadro.pack(fill="x", pady=(0, 10))
+        quadro.grid_columnconfigure(1, weight=1)
+        self._rotulo(quadro, "Planilha").grid(row=0, column=0, sticky="w", padx=12, pady=(10, 6))
+        ctk.CTkEntry(
+            quadro, textvariable=self.planilha, state="readonly", border_color=COR_BORDA_CARD, fg_color="white",
+        ).grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(10, 6))
+        self.btn_planilha = self._botao(quadro, "Selecionar .xlsx", self._selecionar_planilha)
+        self.btn_planilha.grid(row=0, column=2, sticky="ew", padx=(0, 12), pady=(10, 6))
+        self._rotulo(quadro, "Advogado").grid(row=1, column=0, sticky="w", padx=12, pady=(0, 6))
+        self.combo_advogado = ctk.CTkComboBox(
+            quadro, variable=self.advogado, values=[], command=self._escolher_advogado, state="readonly",
+            border_color=COR_BORDA_CARD, button_color=COR_PRIMARIA, button_hover_color=COR_PRIMARIA_HOVER,
+        )
+        self.combo_advogado.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(0, 12), pady=(0, 6))
+        self._rotulo(quadro, "ID da agenda").grid(row=2, column=0, sticky="w", padx=12, pady=(0, 6))
+        self.campo_agenda = ctk.CTkEntry(
+            quadro, textvariable=self.agenda, border_color=COR_BORDA_CARD, fg_color="white",
+        )
+        self.campo_agenda.grid(row=2, column=1, sticky="ew", padx=(0, 8), pady=(0, 6))
+        self.btn_ajuda = self._botao(quadro, "Como configurar", self._ajuda_calendario)
+        self.btn_ajuda.grid(row=2, column=2, sticky="ew", padx=(0, 12), pady=(0, 6))
+        self._rotulo(quadro, "Conta de serviço").grid(row=3, column=0, sticky="w", padx=12, pady=(0, 8))
+        ctk.CTkLabel(
+            quadro, textvariable=self.nome_credencial, text_color=COR_TEXTO_SUAVE, anchor="w", wraplength=540,
+        ).grid(row=3, column=1, sticky="ew", padx=(0, 8), pady=(0, 8))
+        self.btn_credencial = self._botao(quadro, "Selecionar chave JSON", self._selecionar_credencial)
+        self.btn_credencial.grid(row=3, column=2, sticky="ew", padx=(0, 12), pady=(0, 8))
+
+    def _construir_tabela(self, pai):
+        quadro = self._quadro(pai)
+        quadro.pack(fill="both", expand=True)
+        barra = ctk.CTkFrame(quadro, fg_color="transparent")
+        barra.pack(fill="x", padx=12, pady=(8, 5))
+        self._rotulo(barra, "Audiências", titulo=True).pack(side="left")
+        self.contagem = ctk.CTkLabel(barra, text="0 selecionadas", text_color=COR_TEXTO_SUAVE)
+        self.contagem.pack(side="left", padx=10)
+        self.btn_marcar = self._botao(barra, "Marcar todas", lambda: self._marcar_todas(True))
+        self.btn_marcar.pack(side="right")
+        self.btn_desmarcar = self._botao(barra, "Desmarcar todas", lambda: self._marcar_todas(False))
+        self.btn_desmarcar.pack(side="right", padx=8)
+
+        tabela = ctk.CTkFrame(quadro, fg_color="transparent")
+        tabela.pack(fill="both", expand=True, padx=12, pady=(0, 5))
+        tabela.grid_columnconfigure(0, weight=1)
+        tabela.grid_rowconfigure(0, weight=1)
+        colunas = (
+            ("incluir", "Incluir", 62, False), ("data", "Data", 90, False), ("hora", "Hora", 65, False),
+            ("movimento", "Movimentação", 163, True), ("cliente", "Cliente", 135, True),
+            ("outra", "Outra parte", 135, True), ("processo", "Processo", 147, True),
+            ("presencial", "Presencial", 82, False),
+        )
+        self.estilo.theme_use("clam")
+        self.estilo.configure("Agenda.Treeview", rowheight=29, font=("Segoe UI", 10), borderwidth=0,
+                              background="white", fieldbackground="white")
+        self.estilo.configure("Agenda.Treeview.Heading", background=COR_PRIMARIA_CLARA,
+                              foreground=COR_PRIMARIA, font=("Segoe UI", 10, "bold"), padding=(6, 5))
+        self.estilo.map("Agenda.Treeview", background=[("selected", COR_PRIMARIA)],
+                        foreground=[("selected", "white")])
+        self.tabela = ttk.Treeview(tabela, style="Agenda.Treeview", show="headings",
+                                   columns=[coluna[0] for coluna in colunas])
+        for chave, nome, largura, expandir in colunas:
+            self.tabela.heading(chave, text=nome)
+            self.tabela.column(chave, width=largura, minwidth=largura if not expandir else 75,
+                               stretch=expandir, anchor="w" if expandir else "center")
+        self.tabela.tag_configure("alternada", background=COR_FUNDO_CARD)
+        self.tabela.tag_configure("incorreta", foreground=COR_PERIGO)
+        self.tabela.tag_configure("presencial", background="#e8f5e9")
+        self.tabela.grid(row=0, column=0, sticky="nsew")
+        vertical = ttk.Scrollbar(tabela, orient="vertical", command=self.tabela.yview)
+        horizontal = ttk.Scrollbar(tabela, orient="horizontal", command=self.tabela.xview)
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        self.tabela.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        self.tabela.bind("<Button-1>", self._clicar_tabela)
+        self.tabela.bind("<Double-1>", self._ajustar_coluna)
+        self.tabela.bind("<space>", lambda _: self._alternar(self.tabela.focus(), "incluir"))
+        self.tabela.bind("<KeyPress-p>", lambda _: self._alternar(self.tabela.focus(), "presencial"))
+        ctk.CTkLabel(
+            quadro, text="Use Espaço para incluir ou excluir e P para marcar presença física.",
+            text_color=COR_TEXTO_SUAVE, font=ctk.CTkFont(size=11),
+        ).pack(anchor="w", padx=12, pady=(0, 5))
+
+    def _salvar_preferencias(self):
+        try:
+            gravar_json_atomico(self.configuracao, self.prefs)
+        except OSError:
+            self._status("Não foi possível guardar as preferências neste computador.", erro=True)
+
+    def _status(self, texto, *, erro=False):
+        self.indicador.configure(text_color=COR_PERIGO if erro else COR_TEXTO_SUAVE)
+        self.status.set(texto)
+
+    def _sincronizar_controles(self):
+        livre = not (self.ocupado or self.bloqueado)
+        for botao in (self.btn_planilha, self.btn_ajuda, self.btn_credencial, self.btn_atualizar):
+            botao.configure(state="normal" if livre else "disabled")
+        self.combo_advogado.configure(state="readonly" if livre and self.combo_advogado.cget("values") else "disabled")
+        self.campo_agenda.configure(state="normal" if livre else "disabled")
+        for botao in (self.btn_marcar, self.btn_desmarcar):
+            botao.configure(state="normal" if livre and self.registros else "disabled")
+        pode_exportar = livre and self.credencial and self.agenda.get().strip() and self._lote()
+        self.btn_exportar.configure(state="normal" if pode_exportar else "disabled")
+
+    def bloquear_controles(self, bloquear):
+        self.bloqueado = bloquear
+        self._sincronizar_controles()
+
+    def _trabalho(self, tarefa, concluido, mensagem, *, progresso=False):
+        if self.ocupado or self.bloqueado:
+            return
+        self.ocupado = True
+        self.exportando = progresso
+        self._sincronizar_controles()
+        self._status(mensagem)
+        if progresso:
+            self.progresso.set(0)
+        else:
+            self.progresso.configure(mode="indeterminate")
+            self.progresso.start()
+
+        def fim(resultado, erro):
+            self.ocupado = False
+            self.exportando = False
+            self.progresso.stop()
+            self.progresso.configure(mode="determinate")
+            if not progresso:
+                self.progresso.set(0)
+            try:
+                concluido(resultado, erro)
+            finally:
+                self._sincronizar_controles()
+
+        executar_em_segundo_plano(self, tarefa, fim, lambda pos, total: self.progresso.set(pos / total))
+
+    def _selecionar_planilha(self):
+        caminho = filedialog.askopenfilename(parent=self, filetypes=[("Planilha Excel", "*.xlsx")])
+        if not caminho:
+            return
+        self.planilha.set(caminho)
+        self.audiencias, self.problemas = (), ()
+        self.combo_advogado.configure(values=[])
+        self.advogado.set(SEM_ADVOGADO)
+        self._preencher_tabela()
+        self._trabalho(lambda _: ler_planilha(caminho), self._planilha_pronta, "Lendo planilha…")
+
+    def _planilha_pronta(self, resultado, erro):
+        if erro:
+            mensagem = str(erro) if isinstance(erro, ErroPlanilha) else "Não foi possível ler a planilha selecionada."
+            self._status(mensagem, erro=True)
+            return
+        self.audiencias, self.problemas = resultado
+        nomes = {}
+        for item in (*self.audiencias, *self.problemas):
+            nomes.setdefault(normalizar(item.advogado), item.advogado)
+        opcoes = sorted(nomes.values(), key=normalizar)
+        self.combo_advogado.configure(values=opcoes)
+        salvo = nomes.get(normalizar(self.prefs.get("advogado")))
+        self.advogado.set(salvo or (opcoes[0] if len(opcoes) == 1 else SEM_ADVOGADO))
+        self._preencher_tabela()
+        self._status("Confira as audiências antes de exportar." if self.registros else
+                     "Selecione o advogado." if opcoes else "Nenhuma audiência encontrada na primeira aba.")
+
+    def _escolher_advogado(self, nome):
+        self.prefs["advogado"] = nome
+        self._preencher_tabela()
+        self._status("Confira as audiências antes de exportar.")
+        self._salvar_preferencias()
+        self._sincronizar_controles()
+
+    def _preencher_tabela(self):
+        self.tabela.delete(*self.tabela.get_children())
+        self.registros.clear()
+        nome = normalizar(self.advogado.get())
+        audiencias = {item.linha: item for item in self.audiencias if normalizar(item.advogado) == nome}
+        problemas = {item.linha: item for item in self.problemas if normalizar(item.advogado) == nome}
+        for indice, linha in enumerate(sorted(audiencias.keys() | problemas.keys())):
+            chave = str(linha)
+            if linha in problemas:
+                valores = ("—", "", "", f"Linha {linha} · {problemas[linha].motivo}", "", "", "", "—")
+                tags = ("incorreta",)
+            else:
+                item = audiencias[linha]
+                self.registros[chave] = item
+                hora = item.inicio.time().isoformat(timespec="seconds" if item.inicio.second else "minutes")
+                valores = (MARCADO, item.inicio.strftime("%d/%m/%Y"), hora,
+                           item.movimento, item.cliente, item.outra_parte, item.processo, VAZIO)
+                tags = ("alternada",) if indice % 2 else ()
+            self.tabela.insert("", "end", iid=chave, values=valores, tags=tags)
+        self._atualizar_contagem()
+
+    def _clicar_tabela(self, evento):
+        if self.tabela.identify_region(evento.x, evento.y) == "cell":
+            coluna = {"#1": "incluir", "#8": "presencial"}.get(self.tabela.identify_column(evento.x))
+            if coluna:
+                item = self.tabela.identify_row(evento.y)
+                if item:
+                    self.tabela.focus_set()
+                    self.tabela.focus(item)
+                    self.tabela.selection_set(item)
+                return self._alternar(item, coluna)
+
+    def _ajustar_coluna(self, evento):
+        if self.tabela.identify_region(evento.x, evento.y) != "heading":
+            return
+        coluna = self.tabela.identify_column(evento.x)
+        fonte = Font(root=self, font=self.estilo.lookup("Agenda.Treeview", "font"))
+        negrito = Font(root=self, font=self.estilo.lookup("Agenda.Treeview.Heading", "font"))
+        largura = negrito.measure(self.tabela.heading(coluna, "text"))
+        for item in self.tabela.get_children():
+            largura = max(largura, fonte.measure(self.tabela.set(item, coluna)))
+        self.tabela.column(coluna, width=largura + 20)
+
+    def _alternar(self, item, coluna):
+        if item in self.registros and not (self.ocupado or self.bloqueado):
+            novo = VAZIO if self.tabela.set(item, coluna) == MARCADO else MARCADO
+            self.tabela.set(item, coluna, novo)
+            if coluna == "presencial":
+                tags = set(self.tabela.item(item, "tags"))
+                if novo == MARCADO:
+                    tags.add("presencial")
+                else:
+                    tags.discard("presencial")
+                self.tabela.item(item, tags=sorted(tags))
+            self._atualizar_contagem()
+            self._sincronizar_controles()
+        return "break"
+
+    def _marcar_todas(self, incluir):
+        for item in self.registros:
+            self.tabela.set(item, "incluir", MARCADO if incluir else VAZIO)
+        self._atualizar_contagem()
+        self._sincronizar_controles()
+
+    def _lote(self):
+        return tuple((audiencia, self.tabela.set(item, "presencial") == MARCADO)
+                     for item, audiencia in self.registros.items() if self.tabela.set(item, "incluir") == MARCADO)
+
+    def _atualizar_contagem(self):
+        pendentes = len(self.tabela.get_children()) - len(self.registros)
+        aviso = f" · {pendentes} com pendência" if pendentes else ""
+        self.contagem.configure(text=f"{len(self._lote())} de {len(self.registros)} selecionadas{aviso}")
+
+    def _ajuda_calendario(self):
+        messagebox.showinfo(
+            "Configurar o Google Calendar",
+            "1. No Google Cloud, ative a Google Calendar API. Em IAM e administrador → Contas de serviço, "
+            "abra ou crie a conta. Em Chaves, gere uma chave JSON e guarde o arquivo em local privado.\n\n"
+            "2. No Google Agenda, abra Configurações e compartilhamento na agenda de destino. Em Compartilhado com, "
+            "adicione o e-mail da conta de serviço (client_email no JSON) com a permissão "
+            "Fazer alterações e ver detalhes do evento.\n\n"
+            "3. Em Integrar agenda, copie o ID da agenda. Cole no aplicativo e clique em Selecionar chave JSON "
+            "para indicar o arquivo baixado.",
+            parent=self,
+        )
+
+    def _selecionar_credencial(self):
+        caminho = filedialog.askopenfilename(parent=self, filetypes=[("Chave da conta de serviço", "*.json")])
+        if caminho:
+            self.credencial = caminho
+            self.nome_credencial.set(Path(caminho).name)
+            self.prefs["credencial_google"] = caminho
+            self._salvar_preferencias()
+            self._sincronizar_controles()
+
+    def _exportar(self):
+        lote = self._lote()
+        destino = self.agenda.get().strip()
+        arquivo = self.credencial
+        if not lote or not destino or not arquivo:
+            return
+        if not messagebox.askyesno(
+            "Confirmar exportação",
+            f"Enviar {len(lote)} audiência(s) de {self.advogado.get()} para a agenda “{destino}”?\n\n"
+            "Os eventos incluem o número do processo e os nomes das partes.",
+            parent=self,
+        ):
+            return
+        def enviar(progresso):
+            with criar_servico(arquivo) as servico:
+                return exportar(servico, destino, lote, progresso)
+
+        self._trabalho(
+            enviar, lambda resultado, erro: self._exportacao_pronta(destino, resultado, erro),
+            "Exportando audiências…", progresso=True,
+        )
+
+    def _exportacao_pronta(self, destino, resultado, erro):
+        if erro:
+            mensagem = str(erro) if isinstance(erro, ErroCredencial) else "Não foi possível iniciar a exportação."
+            self._status(mensagem, erro=True)
+            return
+        if resultado.criados or resultado.existentes:
+            self.prefs["calendario_id"] = destino
+            self._salvar_preferencias()
+        total_falhas = len(resultado.falhas)
+        resumo = f"{resultado.criados} criadas · {resultado.existentes} já existiam · {total_falhas} falharam"
+        self._status(resumo, erro=bool(total_falhas))
+        if total_falhas:
+            detalhes = "\n".join(f"Linha {linha} · {motivo}" for linha, motivo in resultado.falhas[:10])
+            if total_falhas > 10:
+                detalhes += f"\nMais {total_falhas - 10} falhas."
+            messagebox.showwarning("Resultado da exportação", f"{resumo}\n\n{detalhes}", parent=self)
+
+    def _pedir_fechamento(self):
+        if self.exportando or self.bloqueado:
+            self._status("Aguarde a operação em andamento.")
+            return
+        self.fechar()
+
+    def fechar(self):
+        if self.atualizador:
+            self.atualizador.parar()
+        self.destroy()
 
 
 def abrir_app():
-    app = tk.Tk()
-    app.title("Agenda de Audiências - VLF")
-    app.geometry("1100x700")
-    app.minsize(900, 600)
-    app.configure(bg=COR_FUNDO)
-
-    style = Style()
-    style.configure("Treeview", font=FONTE_PADRAO, rowheight=26)
-    style.configure("Treeview.Heading", font=(FONTE_PADRAO[0], 11, "bold"))
-
-    if hasattr(sys, '_MEIPASS'):
-        caminho_icone = os.path.join(sys._MEIPASS, 'vlf_icon.ico')
-        caminho_logo = os.path.join(sys._MEIPASS, 'logo_VLF.png')
-    else:
-        caminho_icone = 'vlf_icon.ico'
-        caminho_logo = 'logo_VLF.png'
-
-    try:
-        app.iconbitmap(caminho_icone)
-    except Exception as e:
-        print("Erro ao definir ícone:", e)
-
-    frame = tk.Frame(app, bg=COR_FUNDO, padx=12, pady=12)
-    frame.grid(row=0, column=0, sticky="nsew")
-    app.grid_rowconfigure(0, weight=1)
-    app.grid_columnconfigure(0, weight=1)
-    frame.grid_columnconfigure(0, weight=1)
-    # Logo
-    try:
-        imagem_logo_original = Image.open(caminho_logo)
-        label_logo = tk.Label(frame, bg=COR_FUNDO)
-        label_logo.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-
-        def redimensionar_logo(event=None):
-            largura_disponivel = frame.winfo_width()
-            if largura_disponivel <= 1:
-                return
-            max_largura = int(largura_disponivel * 0.35)
-            max_largura = min(max_largura, 240)
-            max_largura = max(max_largura, 140)
-            proporcao = imagem_logo_original.height / imagem_logo_original.width
-            nova_largura = max_largura
-            nova_altura = int(nova_largura * proporcao)
-            imagem_logo = imagem_logo_original.resize((nova_largura, nova_altura), Image.Resampling.LANCZOS)
-            imagem_tk = ImageTk.PhotoImage(imagem_logo)
-            label_logo.configure(image=imagem_tk)
-            label_logo.image = imagem_tk
-
-        frame.bind("<Configure>", redimensionar_logo)
-        app.after(50, redimensionar_logo)
-    except Exception as e:
-        print("Erro ao carregar a logo:", e)
-
-    # Seleção de planilha
-    linha1 = tk.Frame(frame, bg=COR_FUNDO)
-    linha1.grid(row=1, column=0, sticky="ew", pady=8)
-    linha1.grid_columnconfigure(1, weight=1)
-
-    tk.Label(linha1, text="Planilha:", bg=COR_FUNDO, font=FONTE_PADRAO).grid(row=0, column=0, sticky="w")
-    entry_planilha = tk.Entry(linha1, font=FONTE_PADRAO)
-    entry_planilha.grid(row=0, column=1, padx=5, sticky="ew")
-
-    def selecionar_planilha():
-        planilha = filedialog.askopenfilename(filetypes=[("Excel files", "*.xlsx *.xls")])
-        if planilha:
-            entry_planilha.delete(0, END)
-            entry_planilha.insert(0, planilha)
-            carregar_nomes_advogados(planilha)
-
-    tk.Button(linha1, text="📁 Selecionar", command=selecionar_planilha,
-              bg=COR_PRINCIPAL, fg="white", activebackground=COR_HOVER, font=FONTE_PADRAO).grid(row=0, column=2, sticky="e")
-
-    # Advogado
-    linha2 = tk.Frame(frame, bg=COR_FUNDO)
-    linha2.grid(row=2, column=0, sticky="ew", pady=8)
-    linha2.grid_columnconfigure(1, weight=1)
-
-    tk.Label(linha2, text="Advogado:", bg=COR_FUNDO, font=FONTE_PADRAO).grid(row=0, column=0, sticky="w")
-    selected_advogado = StringVar()
-    combobox_advogado = Combobox(linha2, textvariable=selected_advogado, state="readonly", font=FONTE_PADRAO)
-    combobox_advogado.grid(row=0, column=1, padx=5, sticky="ew")
-
-    def on_advogado_selected(event=None):
-        exibir_audiencias()
-        salvar_advogado()
-
-    combobox_advogado.bind("<<ComboboxSelected>>", on_advogado_selected)
-
-    config = _load_config()
-
-    # Calendar ID
-    linha3 = tk.Frame(frame, bg=COR_FUNDO)
-    linha3.grid(row=3, column=0, sticky="ew", pady=8)
-    linha3.grid_columnconfigure(1, weight=1)
-
-    tk.Label(linha3, text="E-mail do Calendário:", bg=COR_FUNDO, font=FONTE_PADRAO).grid(row=0, column=0, sticky="w")
-    entry_calendar_id = tk.Entry(linha3, font=FONTE_PADRAO)
-    entry_calendar_id.grid(row=0, column=1, padx=5, sticky="ew")
-    if config.get('calendar_id'):
-        entry_calendar_id.insert(0, config.get('calendar_id'))
-
-    # Lista de audiências (Treeview)
-    tk.Label(frame, text="Audiências que serão exportadas:", bg=COR_FUNDO, font=FONTE_PADRAO).grid(row=4, column=0, sticky="w", pady=(10, 2))
-
-    tree_frame = tk.Frame(frame, bg=COR_FUNDO)
-    tree_frame.grid(row=5, column=0, sticky="nsew")
-    tree_frame.grid_rowconfigure(0, weight=1)
-    tree_frame.grid_columnconfigure(0, weight=1)
-    frame.grid_rowconfigure(5, weight=1)
-
-    colunas = ("Excluir?", "Data", "Hora", "Movimentação", "Cliente", "Outra Parte", "Presencial?")
-    tree = Treeview(tree_frame, columns=colunas, show='headings', height=12)
-    for col in colunas:
-        tree.heading(col, text=col)
-        tree.column(col, anchor="center")
-
-    tree.grid(row=0, column=0, sticky="nsew")
-    scrollbar = Scrollbar(tree_frame, orient=VERTICAL, command=tree.yview)
-    scrollbar.grid(row=0, column=1, sticky="ns")
-    tree.configure(yscrollcommand=scrollbar.set)
-
-    def ajustar_colunas(event=None):
-        largura_total = tree.winfo_width()
-        if largura_total <= 1:
-            return
-        fixed = {"Excluir?": 70, "Data": 90, "Hora": 80, "Presencial?": 90}
-        restante = max(largura_total - sum(fixed.values()), 200)
-        flex_cols = ["Movimentação", "Cliente", "Outra Parte"]
-        largura_flex = max(restante // len(flex_cols), 100)
-
-        for col, size in fixed.items():
-            tree.column(col, width=size, stretch=False)
-        for col in flex_cols:
-            tree.column(col, width=largura_flex, stretch=True)
-
-    app.after(50, ajustar_colunas)
-
-    tree.tag_configure("odd", background="#f4f6fb")
-    tree.tag_configure("even", background="white")
-    tree.tag_configure("presencial", background="#e8f5e9")
-
-    CHECKED = "☑"
-    UNCHECKED = "☐"
-
-    def set_row_tags(item, is_presencial):
-        tags = tree.item(item, "tags") or ()
-        base = "odd" if "odd" in tags else "even"
-        new_tags = [base]
-        if is_presencial:
-            new_tags.append("presencial")
-        tree.item(item, tags=new_tags)
-
-    def toggle_flags(event):
-        item = tree.identify_row(event.y)
-        col = tree.identify_column(event.x)
-        if col == '#7' and item:
-            atual = tree.set(item, "Presencial?")
-            novo = CHECKED if atual != CHECKED else UNCHECKED
-            tree.set(item, "Presencial?", novo)
-            set_row_tags(item, novo == CHECKED)
-        elif col == '#1' and item:
-            atual = tree.set(item, "Excluir?")
-            tree.set(item, "Excluir?", CHECKED if atual != CHECKED else UNCHECKED)
-
-    tree.bind("<Button-1>", toggle_flags)
-
-    def auto_ajustar_coluna(event):
-        if tree.identify_region(event.x, event.y) != "heading":
-            return
-        col_id = tree.identify_column(event.x)
-        if not col_id:
-            return
-        col_index = int(col_id.replace("#", "")) - 1
-        if col_index < 0 or col_index >= len(colunas):
-            return
-        col_name = colunas[col_index]
-
-        body_font = tkfont.Font(font=style.lookup("Treeview", "font"))
-        header_font = tkfont.Font(font=style.lookup("Treeview.Heading", "font"))
-        max_width = header_font.measure(col_name) + 20
-        for item in tree.get_children():
-            value = tree.set(item, col_name)
-            max_width = max(max_width, body_font.measure(value) + 20)
-        tree.column(col_name, width=max_width)
-
-    tree.bind("<Double-1>", auto_ajustar_coluna)
-
-    def excluir_selecionados():
-        itens_para_excluir = [
-            item for item in tree.get_children()
-            if tree.set(item, "Excluir?") == CHECKED
-        ]
-        for item in itens_para_excluir:
-            tree.delete(item)
-
-    def show_toast(message, kind="info"):
-        colors = {
-            "info": "#2e2070",
-            "success": "#1b7f3c",
-            "error": "#a32020",
-            "warning": "#b26a00"
-        }
-        bg = colors.get(kind, "#2e2070")
-        toast = tk.Toplevel(app)
-        toast.overrideredirect(True)
-        toast.attributes("-topmost", True)
-
-        frame_toast = tk.Frame(toast, bg=bg, padx=12, pady=8)
-        frame_toast.pack(fill="both", expand=True)
-        label = tk.Label(frame_toast, text=message, bg=bg, fg="white", font=FONTE_PADRAO)
-        label.pack()
-
-        app.update_idletasks()
-        toast.update_idletasks()
-        x = app.winfo_rootx() + app.winfo_width() - toast.winfo_reqwidth() - 20
-        y = app.winfo_rooty() + app.winfo_height() - toast.winfo_reqheight() - 20
-        toast.geometry(f"+{x}+{y}")
-
-        toast.after(2500, toast.destroy)
-
-    botoes_frame = tk.Frame(frame, bg=COR_FUNDO)
-    botoes_frame.grid(row=6, column=0, sticky="ew", pady=(10, 0))
-    botoes_frame.grid_columnconfigure(0, weight=0)
-    botoes_frame.grid_columnconfigure(1, weight=1)
-
-    btn_excluir = tk.Button(botoes_frame, text="🗑 Excluir selecionados", command=excluir_selecionados,
-                            bg="#a32020", fg="white", activebackground="#d13a3a", font=FONTE_PADRAO)
-    btn_excluir.grid(row=0, column=0, sticky="w")
-
-    # Execução
-    def executar():
-        advogado = selected_advogado.get()
-        planilha = entry_planilha.get()
-        calendar_id = entry_calendar_id.get()
-
-        if not advogado or not planilha or not calendar_id:
-            show_toast("Preencha todos os campos.", "warning")
-            return
-
-        presenciais = set()
-        selecionados = []
-        for item in tree.get_children():
-            try:
-                row_index = int(item)
-            except ValueError:
-                row_index = item
-            selecionados.append(row_index)
-            if tree.set(item, "Presencial?") == CHECKED:
-                presenciais.add(row_index)
-
-        resultado = processar_planilha(advogado, planilha, calendar_id, presenciais, selecionados)
-        if "Erro" in resultado:
-            show_toast(resultado, "error")
-        else:
-            show_toast(resultado, "success")
-
-        config['calendar_id'] = calendar_id
-        config['advogado'] = advogado
-        _save_config(config)
-
-    # Botão Executar
-    btn_exec = tk.Button(botoes_frame, text="▶ Executar", command=executar,
-                         bg=COR_PRINCIPAL, fg="white", activebackground=COR_HOVER, font=(FONTE_PADRAO[0], 12, "bold"))
-    btn_exec.grid(row=0, column=1, padx=(12, 0), sticky="ew")
-
-    # Funções de preenchimento
-    df_global = {"df": None}
-
-    def carregar_nomes_advogados(planilha):
-        try:
-            df = pd.read_excel(planilha)
-            df_global["df"] = df
-
-            nomes = df['Advogado'].dropna().astype(str)
-            primeiros = []
-            for nome in nomes:
-                primeiro = re.sub(r'[^A-Za-zÀ-ÖØ-öø-ÿ]', '', nome.split()[0])
-                if primeiro.lower() not in ['correspondente', 'sem'] and primeiro not in primeiros:
-                    primeiros.append(primeiro)
-            primeiros.sort()
-            combobox_advogado['values'] = primeiros
-            if primeiros:
-                advogado_salvo = config.get('advogado')
-                if advogado_salvo in primeiros:
-                    selected_advogado.set(advogado_salvo)
-                else:
-                    selected_advogado.set(primeiros[0])
-                exibir_audiencias()
-        except Exception as e:
-            messagebox.showerror("Erro ao carregar advogados", str(e))
-
-    def exibir_audiencias():
-        advogado = selected_advogado.get()
-        df = df_global["df"]
-        if not advogado or df is None:
-            return
-
-        for i in tree.get_children():
-            tree.delete(i)
-
-        filtrado = df[df['Advogado'].fillna('').astype(str).str.startswith(advogado)]
-
-        for linha_idx, (idx, row) in enumerate(filtrado.iterrows()):
-            data_br = ''
-            if pd.notnull(row.get('Prazo')):
-                try:
-                    data = pd.to_datetime(row.get('Prazo'))
-                    data_br = data.strftime('%d/%m/%Y')
-                except:
-                    data_br = str(row.get('Prazo'))
-
-            base_tag = "odd" if linha_idx % 2 else "even"
-            tree.insert('', END, iid=str(idx), values=(
-                UNCHECKED,
-                data_br,
-                str(row.get('Hora', '')),
-                str(row.get('Movimentação', '')),
-                str(row.get('Cliente', '')),
-                str(row.get('Outra Parte', '')),
-                UNCHECKED
-            ), tags=(base_tag,))
-
-    def salvar_email(event=None):
-        config['calendar_id'] = entry_calendar_id.get()
-        _save_config(config)
-
-    def salvar_advogado(event=None):
-        config['advogado'] = selected_advogado.get()
-        _save_config(config)
-
-    entry_calendar_id.bind("<FocusOut>", salvar_email)
-    # bind já feito em on_advogado_selected
-
-    app.mainloop()
-
-
-if __name__ == "__main__":
-    abrir_app()
+    Janela().mainloop()

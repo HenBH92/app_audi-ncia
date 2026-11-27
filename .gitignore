@@ -5,6 +5,13 @@
 /.streamlit/secrets.toml
 /calendario-automatico-*.json
 /google-service-account.json
+/oauth-desktop*.json*
+/client_secret*.json
+/credentials*.json
+/token*.json
+*.nupkg
+*.pfx
+*.p12
 
 # Ambiente e artefatos Python
 /.venv/

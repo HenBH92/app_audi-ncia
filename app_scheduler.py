@@ -3,7 +3,6 @@
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from hashlib import sha256
 from html import escape
 from pathlib import Path
 from unicodedata import normalize
@@ -35,6 +34,11 @@ def normalizar(valor):
     return normalize("NFKC", texto(valor)).casefold()
 
 
+def primeiro_nome(advogado):
+    primeiro, _, _ = advogado.partition(" ")
+    return re.sub(r"[^A-Za-zÀ-ÖØ-öø-ÿ]", "", primeiro)
+
+
 @dataclass(frozen=True)
 class Audiencia:
     linha: int
@@ -46,17 +50,9 @@ class Audiencia:
     processo: str
 
     def evento(self, presencial):
-        processo = normalizar(self.processo)
-        if re.fullmatch(r"[0-9.\- ]+", processo):
-            processo = re.sub(r"\D", "", processo)
-        partes = f"{normalizar(self.outra_parte)}\x1f{normalizar(self.cliente)}"
-        identidade = "\x1f".join((
-            processo or partes, normalizar(self.movimento), self.inicio.isoformat(),
-        ))
         modalidade = " PRESENCIAL" if presencial else ""
         prazos = (30, 120) if presencial else (30,)
         return {
-            "id": "vlf" + sha256(identidade.encode("utf-8")).hexdigest(),
             "summary": f"{self.movimento.upper()}{modalidade} - {self.outra_parte} x {self.cliente} - {self.processo}",
             "description": escape(f"{self.movimento} - {self.cliente} - {self.outra_parte}"),
             "start": {"dateTime": self.inicio.isoformat(), "timeZone": FUSO},
@@ -144,7 +140,8 @@ def _ler_aba(livro):
             raise ErroPlanilha("A planilha excede o limite de linhas.")
         advogado, prazo, hora, movimento, cliente, outra, processo = (valores[i] for i in indices)
         advogado = texto(advogado)
-        if not advogado or normalizar(advogado).split()[0] in {"correspondente", "sem"}:
+        primeiro = primeiro_nome(advogado).casefold()
+        if not primeiro or primeiro in {"correspondente", "sem"}:
             continue
         try:
             inicio = datetime.combine(_data(prazo, livro.epoch), _hora(hora, livro.epoch))
@@ -162,14 +159,13 @@ def _ler_aba(livro):
 @dataclass(frozen=True)
 class ResultadoExportacao:
     criados: int
-    existentes: int
     falhas: tuple[tuple[int, str], ...]
 
 
 def exportar(service, calendario, lote, progresso):
     if not lote:
         raise ValueError("Selecione ao menos uma audiência.")
-    criados = existentes = 0
+    criados = 0
     falhas = []
     eventos = service.events()
     for indice, (audiencia, presencial) in enumerate(lote, 1):
@@ -177,16 +173,13 @@ def exportar(service, calendario, lote, progresso):
             eventos.insert(calendarId=calendario, body=audiencia.evento(presencial)).execute()
         except HttpError as erro:
             codigo = erro.resp.status
-            if codigo == 409 and any(isinstance(item, dict) and item.get("reason") == "duplicate"
-                                     for item in (erro.error_details or ())):
-                existentes += 1
-            elif codigo in {403, 404}:
+            if codigo in {403, 404}:
                 falhas.append((audiencia.linha, f"Google Calendar retornou {codigo}. Confira o ID da agenda, "
                                                 "a permissão da conta de serviço e se a API está ativa."))
             else:
                 falhas.append((audiencia.linha, f"Google Calendar retornou o código {codigo}."))
         except RefreshError:
-            falhas.extend((item.linha, "Confira se a chave JSON e a conta de serviço estão ativas.")
+            falhas.extend((item.linha, "A conta de serviço não pôde autenticar. Procure o suporte do VLF.")
                           for item, _ in lote[indice - 1:])
             progresso(len(lote), len(lote))
             break
@@ -195,4 +188,4 @@ def exportar(service, calendario, lote, progresso):
         else:
             criados += 1
         progresso(indice, len(lote))
-    return ResultadoExportacao(criados, existentes, tuple(falhas))
+    return ResultadoExportacao(criados, tuple(falhas))

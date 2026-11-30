@@ -14,7 +14,7 @@ from openpyxl import Workbook
 
 from app_scheduler import COLUNAS, ErroPlanilha, exportar, ler_planilha
 from google_calendar import ErroCredencial, caminho_chave, criar_servico
-from gui import Janela
+from gui import MARCADO, VAZIO, Janela, carregar_preferencias
 
 
 def erro_calendar(codigo, reason):
@@ -58,6 +58,7 @@ class AgendaTest(unittest.TestCase):
         self.assertEqual(corpo["end"]["dateTime"], "2026-11-27T15:30:00")
         self.assertEqual(corpo["start"]["timeZone"], "America/Sao_Paulo")
         self.assertIn("&lt;Parte A&gt;", corpo["description"])
+        self.assertEqual(corpo["summary"], "INSTRUÇÃO PRESENCIAL - Parte B x <Parte A> - 100-01")
         self.assertEqual([r["minutes"] for r in corpo["reminders"]["overrides"]], [30, 120])
 
     def test_lote_vazio_sem_chamadas(self):
@@ -75,15 +76,15 @@ class AgendaTest(unittest.TestCase):
         lote = tuple((item, False) for item in audiencias)
         service = Mock()
         execucao = service.events.return_value.insert.return_value.execute
-        execucao.side_effect = [{}, erro_calendar(503, "backendError"),
-                                erro_calendar(409, "duplicate"), {}]
+        execucao.side_effect = [{}, erro_calendar(403, "forbidden"), {}, {}]
         progresso = Mock()
         primeiro = exportar(service, "agenda-de-teste", lote, progresso)
         segundo = exportar(service, "agenda-de-teste", lote, progresso)
-        ids = [chamada.kwargs["body"]["id"] for chamada in service.events.return_value.insert.call_args_list]
-        self.assertEqual(ids[:2], ids[2:])
-        self.assertEqual((primeiro.criados, primeiro.existentes, len(primeiro.falhas)), (1, 0, 1))
-        self.assertEqual((segundo.criados, segundo.existentes, len(segundo.falhas)), (1, 1, 0))
+        for chamada in service.events.return_value.insert.call_args_list:
+            self.assertNotIn("id", chamada.kwargs["body"])
+        self.assertEqual((primeiro.criados, len(primeiro.falhas)), (1, 1))
+        self.assertIn("permissão", primeiro.falhas[0][1])
+        self.assertEqual((segundo.criados, len(segundo.falhas)), (2, 0))
         self.assertEqual(progresso.call_count, 4)
 
     def test_planilha_sem_colunas_exigidas(self):
@@ -102,52 +103,87 @@ class AgendaTest(unittest.TestCase):
 
     def test_conta_de_servico_pede_acesso_a_eventos(self):
         arquivo = self.pasta / "conta-teste.json"
-        arquivo.write_text('{"type":"service_account","token_uri":"https://example.invalid"}', encoding="utf-8")
-        with patch("google_calendar.Credentials.from_service_account_info") as credenciais:
+        arquivo.write_text(json.dumps({"type": "service_account", "token_uri": "https://example.invalid",
+                                      "client_email": "conta@example.test"}), encoding="utf-8")
+        with patch("google_calendar.EMAIL_CONTA_SERVICO", "conta@example.test"), patch(
+            "google_calendar.Credentials.from_service_account_info"
+        ) as credenciais:
             with criar_servico(arquivo) as servico:
                 self.assertIsNotNone(servico.events())
         self.assertEqual(credenciais.call_args.args[0]["token_uri"], "https://oauth2.googleapis.com/token")
         self.assertEqual(credenciais.call_args.kwargs["scopes"], ["https://www.googleapis.com/auth/calendar.events"])
 
     def test_versao_instalada_reconhece_chave_local_da_conta(self):
-        chave = self.pasta / "google-service-account.json"
+        instalada = self.pasta / "app" / "google-service-account.json"
+        instalada.parent.mkdir()
+        anterior = self.pasta / "chave-configurada.json"
+        exe = instalada.parent / "current" / "AgendaAudiencias.exe"
         with patch("google_calendar.pasta_dados", return_value=self.pasta), patch(
             "google_calendar.sys.frozen", True, create=True
-        ):
-            self.assertEqual(caminho_chave(None), "")
-            chave.touch()
-            self.assertEqual(caminho_chave(None), str(chave))
-            self.assertEqual(caminho_chave("chave-configurada.json"), "chave-configurada.json")
+        ), patch("google_calendar.sys.executable", str(exe)), patch.dict("os.environ", {}, clear=True):
+            self.assertIsNone(caminho_chave(None))
+            anterior.touch()
+            self.assertEqual(caminho_chave(str(anterior)), anterior)
+            instalada.touch()
+            self.assertEqual(caminho_chave(str(anterior)), instalada)
 
-    def test_mesma_conta_envia_para_agenda_de_cada_advogado(self):
+    def test_recupera_agenda_legada_e_preserva_campo_unico(self):
+        atual = self.pasta / "preferencias.json"
+        anterior = self.pasta / "config.json"
+        atual.write_text('{"calendarios_por_advogado":{"bia":"bia@example.test"}}', encoding="utf-8")
+        self.assertEqual(carregar_preferencias(atual, anterior)["calendario_id"], "")
+        anterior.write_text('{"calendar_id":"agenda@example.test"}', encoding="utf-8")
+        self.assertEqual(carregar_preferencias(atual, anterior)["calendario_id"], "agenda@example.test")
+        atual.write_text('{"calendario_id":""}', encoding="utf-8")
+        self.assertEqual(carregar_preferencias(atual, anterior)["calendario_id"], "")
+
+    def test_mesma_agenda_ao_trocar_de_advogado_e_envio_para_id_manualmente_digitado(self):
         tcl = Tcl()
         item = SimpleNamespace(linha=2, evento=Mock(return_value={}))
         janela = SimpleNamespace(
-            advogado=StringVar(tcl), agenda=StringVar(tcl), agendas={},
+            advogado=StringVar(tcl), agenda=StringVar(tcl, value="agenda-antiga@example.test"),
             prefs={"calendario_id": "agenda-antiga@example.test"},
-            credencial="chave-configurada.json", _lote=lambda: ((item, False),),
+            ocupado=False, bloqueado=False, _lote=lambda: ((item, False),),
             _preencher_tabela=Mock(), _salvar_preferencias=Mock(), _status=Mock(),
             _trabalho=lambda tarefa, fim, *_args, **_kwargs: fim(tarefa(Mock()), None),
         )
         janela._exportacao_pronta = lambda *args: Janela._exportacao_pronta(janela, *args)
-        with patch("gui.criar_servico") as criar, patch("gui.messagebox.askyesno", return_value=True):
-            for advogado, destino in (("Ana", "ana@example.test"), ("Bia", "bia@example.test")):
-                Janela._mostrar_advogado(janela, advogado)
-                self.assertEqual(janela.agenda.get(), "")
-                janela.agenda.set(destino)
-                Janela._exportar(janela)
+        with patch("gui.criar_servico") as criar, patch("gui.caminho_chave", return_value="chave"):
             Janela._mostrar_advogado(janela, "ANA")
-            self.assertEqual(janela.agenda.get(), "ana@example.test")
+            self.assertEqual(janela.agenda.get(), "agenda-antiga@example.test")
+            janela.agenda.set("bia@example.test")
+            Janela._mostrar_advogado(janela, "Bia")
+            Janela._exportar(janela)
             janela.agenda.set("primary")
             Janela._exportar(janela)
-        self.assertEqual(criar.call_args_list, [call("chave-configurada.json")] * 2)
+        self.assertEqual(criar.call_args_list, [call("chave")])
         inserir = criar.return_value.__enter__.return_value.events.return_value.insert
-        self.assertEqual(inserir.call_args_list, [
-            call(calendarId="ana@example.test", body={}),
-            call(calendarId="bia@example.test", body={}),
+        inserir.assert_called_once_with(calendarId="bia@example.test", body={})
+        self.assertEqual(janela.prefs["calendario_id"], "bia@example.test")
+
+    def test_primeiro_nome_exclusao_e_sinalizacao_presencial(self):
+        arquivo = self.planilha([
+            ("Ana Alves", "2026-11-27", "13:00", "Inicial", "A", "B", "101"),
+            ("Ana Melo", "2026-11-27", "16:00", "Inicial", "C", "D", "102"),
+            ("Bia Cruz", "2026-11-28", "9:00", "Inicial", "C", "D", "103"),
         ])
-        self.assertEqual(janela.prefs["calendarios_por_advogado"],
-                         {"ana": "ana@example.test", "bia": "bia@example.test"})
+        tcl = Tcl()
+        janela = SimpleNamespace(prefs={}, advogado=StringVar(tcl), registros={}, tabela=Mock(),
+                                 combo_advogado=Mock(), _atualizar_contagem=Mock(),
+                                 _sincronizar_controles=Mock(), _status=Mock())
+        janela.tabela.get_children.return_value = ()
+        janela._mostrar_advogado = lambda nome: Janela._mostrar_advogado(janela, nome)
+        janela._preencher_tabela = lambda: Janela._preencher_tabela(janela)
+        Janela._planilha_pronta(janela, ler_planilha(arquivo), None)
+        janela.combo_advogado.configure.assert_called_once_with(values=["Ana", "Bia"])
+        self.assertEqual(janela.advogado.get(), "Ana")
+        self.assertEqual(list(janela.registros), ["2", "3"])
+        janela.tabela.set.side_effect = lambda item, coluna: MARCADO if (item, coluna) in {
+            ("2", "excluir"), ("3", "presencial"),
+        } else VAZIO
+        Janela._excluir_selecionados(janela)
+        janela.tabela.delete.assert_called_with("2")
+        self.assertEqual(Janela._lote(janela), ((janela.audiencias[1], True),))
 
     def test_falha_de_credencial_interrompe_lote(self):
         arquivo = self.planilha([
@@ -161,4 +197,4 @@ class AgendaTest(unittest.TestCase):
         resultado = exportar(service, "agenda-de-teste", tuple((item, False) for item in audiencias), Mock())
         self.assertEqual(inserir.call_count, 1)
         self.assertEqual([linha for linha, _ in resultado.falhas], [2, 3])
-        self.assertTrue(all("chave JSON" in motivo for _, motivo in resultado.falhas))
+        self.assertTrue(all("suporte do VLF" in motivo for _, motivo in resultado.falhas))

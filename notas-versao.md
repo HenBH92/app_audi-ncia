@@ -1,5 +1,5 @@
-# Agenda de Audiências VLF 1.0.3
+# Agenda de Audiências VLF 1.0.4
 
-- Uma conta de serviço cria audiências nas agendas compartilhadas pela equipe.
-- O app guarda o ID da agenda por advogado após o primeiro envio confirmado. Informe o ID na primeira exportação de cada advogado.
-- A chave da conta de serviço é configurada uma vez no computador que faz os envios.
+- O app volta a listar os advogados pelo primeiro nome e a guardar o último ID de agenda digitado.
+- Use **Excluir selecionados** para retirar audiências da lista antes de exportar.
+- O instalador interno inclui a configuração da conta de serviço. O botão **Como configurar o Google Agenda** explica como compartilhar sua agenda e onde obter o ID.

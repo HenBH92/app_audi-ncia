@@ -6,9 +6,11 @@ from pathlib import Path
 
 
 APP_NOME = "Agenda de Audiências VLF"
-APP_VERSAO = "1.0.3"
+APP_VERSAO = "1.0.4"
 APP_ID = "VLFAdvogados.AgendaAudiencias"
 REPO_URL = "https://github.com/HenBH92/agenda-audiencias-releases"
+ARQUIVO_CONTA_SERVICO = "google-service-account.json"
+EMAIL_CONTA_SERVICO = "calendario-automatico@calendario-automatico-451012.iam.gserviceaccount.com"
 
 
 def recurso(nome):

@@ -1,5 +1,5 @@
-# Agenda de Audiências VLF 1.0.4
+# Agenda de Audiências VLF 1.0.5
 
-- O app volta a listar os advogados pelo primeiro nome e a guardar o último ID de agenda digitado.
-- Use **Excluir selecionados** para retirar audiências da lista antes de exportar.
-- O instalador interno inclui a configuração da conta de serviço. O botão **Como configurar o Google Agenda** explica como compartilhar sua agenda e onde obter o ID.
+- O app baixa e instala atualizações automaticamente. O reinício aguarda a conclusão da operação em andamento.
+- As audiências presenciais exportadas começam com **PRESENCIAL** no título do evento.
+- A interface ganhou uma tabela mais legível e instruções para localizar o ID da agenda.

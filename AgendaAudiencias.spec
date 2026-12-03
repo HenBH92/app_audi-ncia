@@ -11,6 +11,7 @@ from app_info import APP_NOME, APP_VERSAO
 
 arquivos_velo, binarios_velo, imports_velo = collect_all("velopack")
 dados = [("logo_VLF.png", "."), ("vlf_icon.ico", ".")]
+dados += [("fontes/OpenSans-Bold.ttf", "fontes"), ("fontes/OFL-OpenSans.txt", "fontes")]
 dados += arquivos_velo + collect_data_files("customtkinter") + copy_metadata("customtkinter", recursive=True)
 dados += collect_data_files("googleapiclient", includes=["discovery_cache/documents/calendar.v3.json"])
 

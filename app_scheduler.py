@@ -50,10 +50,10 @@ class Audiencia:
     processo: str
 
     def evento(self, presencial):
-        modalidade = " PRESENCIAL" if presencial else ""
+        modalidade = "PRESENCIAL " if presencial else ""
         prazos = (30, 120) if presencial else (30,)
         return {
-            "summary": f"{self.movimento.upper()}{modalidade} - {self.outra_parte} x {self.cliente} - {self.processo}",
+            "summary": f"{modalidade}{self.movimento.upper()} - {self.outra_parte} x {self.cliente} - {self.processo}",
             "description": escape(f"{self.movimento} - {self.cliente} - {self.outra_parte}"),
             "start": {"dateTime": self.inicio.isoformat(), "timeZone": FUSO},
             "end": {"dateTime": (self.inicio + timedelta(hours=1)).isoformat(), "timeZone": FUSO},

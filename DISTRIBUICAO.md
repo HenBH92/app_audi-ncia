@@ -1,6 +1,6 @@
 # Distribuição da Agenda de Audiências VLF
 
-O `AgendaAudiencias_VLF_Setup.exe` é o único instalador distribuído à equipe pelo canal interno do VLF. Ele instala por usuário no Windows x64. A Agenda consulta o canal estável no GitHub ao abrir e a cada quatro horas. A atualização pede confirmação e aguarda o fim das operações em andamento.
+O `AgendaAudiencias_VLF_Setup.exe` é o único instalador distribuído à equipe pelo canal interno do VLF. Ele instala por usuário no Windows x64. A Agenda consulta o canal estável no GitHub ao abrir e a cada quatro horas. A partir da versão 1.0.5, o download e a instalação são automáticos. O reinício aguarda o fim da operação em andamento.
 
 ## Configurar o Google Calendar
 

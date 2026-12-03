@@ -4,7 +4,10 @@ from tkinter import messagebox
 import customtkinter as ctk
 
 from atualizador import INTERVALO_MS, ServicoAtualizacao, mensagem_amigavel
-from cores import COR_PRIMARIA, COR_PRIMARIA_HOVER, COR_TEXTO_SUAVE
+from cores import (
+    COR_AZUL, COR_FUNDO, COR_FUNDO_CARD,
+    COR_PRIMARIA, COR_PRIMARIA_HOVER, COR_TEXTO_SUAVE,
+)
 from trabalho_ui import executar_em_segundo_plano
 
 
@@ -15,14 +18,21 @@ class ControladorAtualizacao:
         self.servico = servico or ServicoAtualizacao()
         self.thread = None
         self.dialogo = None
+        self.tentar_novamente = None
+        self.timer_instalacao = None
         self.timer = janela.after(2500, self._periodico)
 
     def _periodico(self):
         self.timer = self.janela.after(INTERVALO_MS, self._periodico)
-        self.verificar()
+        if self.tentar_novamente is not None:
+            self.tentar_novamente()
+        else:
+            self.verificar()
 
     def parar(self):
         self.janela.after_cancel(self.timer)
+        if self.timer_instalacao is not None:
+            self.janela.after_cancel(self.timer_instalacao)
 
     def executar(self, funcao, callback, progresso=lambda *_: None):
         def finalizar(resultado, erro):
@@ -53,15 +63,15 @@ class ControladorAtualizacao:
                 mensagem = f'Você está usando a versão mais recente disponível ({self.versao}).'
                 messagebox.showinfo('Atualizações', mensagem, parent=self.janela)
 
-        self.executar(lambda _: self.servico.verificar(manual), pronto)
+        self.executar(lambda _: self.servico.verificar(), pronto)
 
     def mostrar(self):
-        self.dialogo = dialogo = ctk.CTkToplevel(self.janela)
-        dialogo.title('Atualização disponível')
+        self.dialogo = dialogo = ctk.CTkToplevel(self.janela, fg_color=COR_FUNDO)
+        dialogo.title('Atualização automática')
         dialogo.geometry('580x390')
         dialogo.minsize(520, 340)
         dialogo.transient(self.janela)
-        dialogo.protocol('WM_DELETE_WINDOW', self.adiar)
+        dialogo.protocol('WM_DELETE_WINDOW', dialogo.withdraw)
         ctk.CTkLabel(
             dialogo, text=f'Nova versão {self.nova.versao}',
             font=ctk.CTkFont(size=20, weight='bold'), text_color=COR_PRIMARIA,
@@ -69,96 +79,67 @@ class ControladorAtualizacao:
         ctk.CTkLabel(
             dialogo, text=f'Versão instalada {self.versao}', text_color=COR_TEXTO_SUAVE,
         ).pack(anchor='w', padx=20)
-        notas = ctk.CTkTextbox(dialogo, wrap='word')
+        notas = ctk.CTkTextbox(dialogo, wrap='word', fg_color=COR_FUNDO_CARD)
         notas.pack(fill='both', expand=True, padx=20, pady=(8, 0))
         notas.insert('1.0', self.nova.notas)
         notas.configure(state='disabled')
-        self.status = ctk.CTkLabel(dialogo, text='Você decide quando atualizar.')
+        self.status = ctk.CTkLabel(dialogo, text='')
         self.status.pack(anchor='w', padx=20, pady=(6, 0))
-        self.barra = ctk.CTkProgressBar(dialogo, progress_color=COR_PRIMARIA)
-        self.barra.pack(fill='x', padx=20)
+        self.barra = ctk.CTkProgressBar(dialogo, progress_color=COR_AZUL)
+        self.barra.pack(fill='x', padx=20, pady=(0, 12))
         self.barra.set(0)
-        linha = ctk.CTkFrame(dialogo, fg_color='transparent')
-        linha.pack(fill='x', padx=20, pady=12)
         self.acao = ctk.CTkButton(
-            linha, text='Atualizar', fg_color=COR_PRIMARIA, hover_color=COR_PRIMARIA_HOVER,
-            command=self.baixar, width=154,
+            dialogo, text='Tentar novamente', fg_color=COR_PRIMARIA,
+            hover_color=COR_PRIMARIA_HOVER, width=154,
         )
-        self.acao.pack(side='right')
-        self.depois = ctk.CTkButton(linha, text='Depois', command=self.adiar, width=82)
-        self.depois.pack(side='right', padx=8)
-        self.ignorar = ctk.CTkButton(linha, text='Ignorar esta versão', command=self._ignorar)
-        self.ignorar.pack(side='left')
-        if self.nova.baixada:
-            self.pronta()
         dialogo.lift()
-
-    def adiar(self):
-        if self.thread:
-            self.dialogo.withdraw()
+        if self.nova.baixada:
+            self.instalar()
         else:
-            self.dialogo.destroy()
-            self.dialogo = None
+            self.baixar()
 
-    def _ignorar(self):
-        try:
-            self.servico.ignorar(self.nova.versao)
-        except OSError:
-            messagebox.showerror('Atualizações', 'Não foi possível salvar a preferência.', parent=self.dialogo)
-        else:
-            self.adiar()
+    def mostrar_falha(self, mensagem, tentar_novamente):
+        self.tentar_novamente = tentar_novamente
+        self.dialogo.deiconify()
+        self.status.configure(text=mensagem)
+        self.acao.configure(command=tentar_novamente)
+        self.acao.pack(anchor='e', padx=20, pady=(0, 12))
 
     def baixar(self):
         if self.thread:
             return
-        self.acao.configure(state='disabled')
-        self.ignorar.configure(state='disabled')
-        self.status.configure(text='Baixando atualização. Você pode continuar trabalhando.')
+        self.tentar_novamente = None
+        self.acao.pack_forget()
+        self.barra.set(0)
+        self.status.configure(text='Baixando atualização. A Agenda será reiniciada ao concluir.')
 
         def pronto(_, erro):
-            self.ignorar.configure(state='normal')
             if erro:
-                self.dialogo.deiconify()
-                self.status.configure(text='Não foi possível baixar a atualização. Tente novamente.')
-                self.acao.configure(state='normal', text='Tentar novamente')
+                self.mostrar_falha('Não foi possível baixar a atualização.', self.baixar)
             else:
-                self.pronta()
+                self.instalar()
 
         self.executar(lambda progresso: self.servico.baixar(self.nova, progresso), pronto,
                       lambda valor: self.barra.set(max(0, min(100, valor)) / 100))
 
-    def pronta(self):
-        self.dialogo.deiconify()
-        self.barra.set(1)
-        self.status.configure(text='Download concluído. Você pode instalar e reiniciar.')
-        self.acao.configure(state='normal', text='Instalar e reiniciar', command=self.instalar)
-
     def instalar(self):
+        self.timer_instalacao = None
         if self.thread:
             return
+        self.tentar_novamente = None
+        self.acao.pack_forget()
+        self.barra.set(1)
         if self.janela.ocupado:
-            messagebox.showinfo('Operação em andamento', 'Aguarde a operação na Agenda.', parent=self.dialogo)
-            return
-        if not messagebox.askyesno(
-            'Instalar atualização',
-            'A Agenda será reiniciada. A seleção atual da planilha será descartada. Continuar?',
-            parent=self.dialogo,
-        ):
+            self.status.configure(text='A Agenda será reiniciada após a operação em andamento.')
+            self.timer_instalacao = self.janela.after(1000, self.instalar)
             return
         self.janela.bloquear_controles(True)
-        for botao in (self.acao, self.depois, self.ignorar):
-            botao.configure(state='disabled')
-        self.dialogo.protocol('WM_DELETE_WINDOW', lambda: None)
-        self.status.configure(text='Preparando a instalação…')
+        self.status.configure(text='Instalando atualização e reiniciando a Agenda…')
 
         def pronto(_, erro):
             if erro:
                 self.janela.bloquear_controles(False)
-                for botao in (self.acao, self.depois, self.ignorar):
-                    botao.configure(state='normal')
-                self.dialogo.protocol('WM_DELETE_WINDOW', self.adiar)
-                self.status.configure(text='Não foi possível preparar a instalação.')
-                messagebox.showerror('Atualizações', 'Não foi possível preparar a instalação.', parent=self.dialogo)
+                self.mostrar_falha('Não foi possível instalar a atualização.', self.instalar)
             else:
                 self.janela.fechar()
 

@@ -1,13 +1,10 @@
-"""Atualizações opcionais: consulta, download e aplicação são ações separadas."""
-import json
+"""Consulta, download e aplicação das atualizações do aplicativo."""
 import logging
 import re
 import sys
 from dataclasses import dataclass
-from pathlib import Path
 
-from app_info import APP_ID, REPO_URL, pasta_dados
-from persistencia import gravar_json_atomico
+from app_info import APP_ID, REPO_URL
 
 INTERVALO_MS = 4 * 60 * 60 * 1000
 log = logging.getLogger(__name__)
@@ -62,18 +59,9 @@ class NovaVersao:
 class ServicoAtualizacao:
     """Chamadas de rede são síncronas; o controlador as executa fora do Tkinter."""
 
-    def __init__(self, pasta: Path | None = None, fabrica=criar_gerenciador):
-        self.pasta = pasta if pasta is not None else pasta_dados()
-        self.arquivo = self.pasta / "atualizador.json"
+    def __init__(self, fabrica=criar_gerenciador):
         self.fabrica = fabrica
         self._gerente = None
-        self.ignorada = ""
-        try:
-            dados = json.loads(self.arquivo.read_text(encoding="utf-8"))
-            if isinstance(dados, dict):
-                self.ignorada = dados.get("versao_ignorada", "")
-        except (OSError, ValueError):
-            pass
 
     @property
     def gerente(self):
@@ -90,7 +78,7 @@ class ServicoAtualizacao:
             return None
         return NovaVersao(alvo.Version, alvo.NotesMarkdown or "Melhorias e correções.", pacote, baixada)
 
-    def verificar(self, manual=False):
+    def verificar(self):
         pendente = self.gerente.get_update_pending_restart()
         nova_pendente = self._nova(pendente, True) if pendente else None
         try:
@@ -98,18 +86,12 @@ class ServicoAtualizacao:
         except Exception:
             if nova_pendente is None:
                 raise
-            log.info("Consulta indisponível; oferecendo pacote já baixado.", exc_info=True)
+            log.info("Consulta indisponível; usando pacote já baixado.", exc_info=True)
             info = None
         nova = self._nova(info) if info else None
         if nova_pendente and (nova is None or _versao_estavel(nova_pendente.versao) >= _versao_estavel(nova.versao)):
             nova = nova_pendente
-        if nova and not manual and nova.versao == self.ignorada:
-            return None
         return nova
-
-    def ignorar(self, versao):
-        gravar_json_atomico(self.arquivo, {"versao_ignorada": versao})
-        self.ignorada = versao
 
     def baixar(self, nova, progresso=None):
         if not nova.baixada:
@@ -119,4 +101,4 @@ class ServicoAtualizacao:
     def preparar_instalacao(self, nova):
         if not nova.baixada:
             raise RuntimeError("A atualização ainda não terminou de baixar.")
-        self.gerente.wait_exit_then_apply_updates(nova.pacote, silent=False, restart=True)
+        self.gerente.wait_exit_then_apply_updates(nova.pacote, silent=True, restart=True)

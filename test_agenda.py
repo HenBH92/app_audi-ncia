@@ -41,7 +41,7 @@ class AgendaTest(unittest.TestCase):
 
     def test_validacao_preview_e_leitura_unica(self):
         arquivo = self.planilha([
-            ("Ana Alves", date(2026, 11, 27), time(14, 30), "Instrução", "<Parte A>", "Parte B", "100-01"),
+            ("Ana Alves", date(2026, 11, 27), time(14, 30), "Audiência de instrução", "<Parte A>", "Parte B", "100-01"),
             ("Ana Melo", "28/11/2026", "9:15", "Inicial", "Parte C", "Parte D", "100-02"),
             ("Ana Alves", "27/11/2026", "24:00", "Inicial", "Parte A", "Parte B", "100-03"),
             ("Correspondente", date(2026, 11, 30), time(8), "Inicial", "Parte E", "Parte F", "100-04"),
@@ -58,7 +58,8 @@ class AgendaTest(unittest.TestCase):
         self.assertEqual(corpo["end"]["dateTime"], "2026-11-27T15:30:00")
         self.assertEqual(corpo["start"]["timeZone"], "America/Sao_Paulo")
         self.assertIn("&lt;Parte A&gt;", corpo["description"])
-        self.assertEqual(corpo["summary"], "INSTRUÇÃO PRESENCIAL - Parte B x <Parte A> - 100-01")
+        self.assertEqual(corpo["summary"], "PRESENCIAL AUDIÊNCIA DE INSTRUÇÃO - Parte B x <Parte A> - 100-01")
+        self.assertEqual(audiencias[0].evento(False)["summary"], "AUDIÊNCIA DE INSTRUÇÃO - Parte B x <Parte A> - 100-01")
         self.assertEqual([r["minutes"] for r in corpo["reminders"]["overrides"]], [30, 120])
 
     def test_lote_vazio_sem_chamadas(self):
